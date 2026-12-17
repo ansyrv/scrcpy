@@ -17,7 +17,8 @@ AUDIO=1
 MAX_FPS="60"
 BIT_RATE="12M"
 VIDEO_CODEC="h265"
-NEW_DISPLAY="off"
+NEW_DISPLAY="1920x1200"
+AUTO_START_APP=1
 TARGET_SERIAL=""
 
 load_config() {
@@ -40,6 +41,7 @@ MAX_FPS="${MAX_FPS}"
 BIT_RATE="${BIT_RATE}"
 VIDEO_CODEC="${VIDEO_CODEC}"
 NEW_DISPLAY="${NEW_DISPLAY}"
+AUTO_START_APP=${AUTO_START_APP}
 TARGET_SERIAL="${TARGET_SERIAL}"
 EOF
 }
@@ -163,6 +165,7 @@ build_args() {
   [[ "$STAY_AWAKE" == "1" ]] && SCRCPY_ARGS+=("--stay-awake")
   [[ "$AUDIO" == "0" ]] && SCRCPY_ARGS+=("--no-audio")
   [[ "$NEW_DISPLAY" != "off" ]] && SCRCPY_ARGS+=("--new-display=${NEW_DISPLAY}")
+  [[ "$AUTO_START_APP" == "1" ]] && SCRCPY_ARGS+=("--start-app=+com.droiddeck.launcher")
   SCRCPY_ARGS+=("--max-fps=${MAX_FPS}" "--video-bit-rate=${BIT_RATE}" "--video-codec=${VIDEO_CODEC}")
 }
 
@@ -254,8 +257,9 @@ activate_item() {
     9) cycle_bitrate ;;
     10) cycle_codec ;;
     11) cycle_display ;;
-    12) select_device ;;
-    13) save_config; exit 0 ;;
+    12) toggle_var AUTO_START_APP ;;
+    13) select_device ;;
+    14) save_config; exit 0 ;;
   esac
 }
 
@@ -263,7 +267,7 @@ main() {
   load_config
   find_bins
   local cur=0
-  local max_idx=13
+  local max_idx=14
 
   # Скрываем курсор на время меню и возвращаем при выходе
   tput civis 2>/dev/null || true
@@ -299,8 +303,9 @@ main() {
     print_row 9  $cur "Битрейт видео         "$'\e[36m'"${BIT_RATE}"$'\e[0m'
     print_row 10 $cur "Видеокодек            "$'\e[36m'"${VIDEO_CODEC}"$'\e[0m'
     print_row 11 $cur "Вирт. экран (16:10)   "$'\e[36m'"${NEW_DISPLAY}"$'\e[0m'
-    print_row 12 $cur "Выбрать устройство ADB"
-    print_row 13 $cur "Выход"
+    print_row 12 $cur "Автостарт DroidDeck   $(flag_label $AUTO_START_APP)"
+    print_row 13 $cur "Выбрать устройство ADB"
+    print_row 14 $cur "Выход"
 
     echo "------------------------------------------"
     echo "↑/↓ — выбор | Enter/Space — перекл./запуск | r — старт | q — выход"
@@ -318,7 +323,7 @@ main() {
         activate_item "$cur"
         ;;
       LEFT|RIGHT)
-        if (( cur >= 1 && cur <= 11 )); then
+        if (( cur >= 1 && cur <= 12 )); then
           activate_item "$cur"
         fi
         ;;
