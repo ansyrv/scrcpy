@@ -17,8 +17,8 @@ AUDIO=1
 MAX_FPS="60"
 BIT_RATE="12M"
 VIDEO_CODEC="h265"
-NEW_DISPLAY="1920x1200"
-AUTO_START_APP=1
+NEW_DISPLAY="crop16:10"
+AUTO_START_APP=0
 TARGET_SERIAL=""
 
 load_config() {
@@ -108,11 +108,35 @@ cycle_codec() {
 
 cycle_display() {
   case "$NEW_DISPLAY" in
+    crop16:10) NEW_DISPLAY="off" ;;
     off) NEW_DISPLAY="1920x1200" ;;
     1920x1200) NEW_DISPLAY="2560x1600" ;;
     2560x1600) NEW_DISPLAY="1920x1080" ;;
-    *) NEW_DISPLAY="off" ;;
+    *) NEW_DISPLAY="crop16:10" ;;
   esac
+}
+
+compute_crop_16_10() {
+  if [[ -z "$ADB" ]]; then
+    return
+  fi
+  local -a adb_cmd=("$ADB")
+  [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+  local wm_out
+  wm_out="$("${adb_cmd[@]}" shell wm size 2>/dev/null | tr -d '\r')"
+  local size_line
+  size_line="$(echo "$wm_out" | grep -i "Override size:" | tail -n1)"
+  [[ -z "$size_line" ]] && size_line="$(echo "$wm_out" | grep -i "Physical size:" | tail -n1)"
+  local dims="${size_line##*: }"
+  local w="${dims%x*}"
+  local h="${dims#*x}"
+  if [[ "$w" =~ ^[0-9]+$ && "$h" =~ ^[0-9]+$ ]] && (( h > w )); then
+    local crop_h=$(( w * 16 / 10 ))
+    if (( crop_h < h )); then
+      local offset_y=$(( (h - crop_h) / 2 ))
+      echo "${w}:${crop_h}:0:${offset_y}"
+    fi
+  fi
 }
 
 list_adb_devices() {
@@ -164,7 +188,12 @@ build_args() {
   [[ "$FULLSCREEN" == "1" ]] && SCRCPY_ARGS+=("--fullscreen")
   [[ "$STAY_AWAKE" == "1" ]] && SCRCPY_ARGS+=("--stay-awake")
   [[ "$AUDIO" == "0" ]] && SCRCPY_ARGS+=("--no-audio")
-  [[ "$NEW_DISPLAY" != "off" ]] && SCRCPY_ARGS+=("--new-display=${NEW_DISPLAY}")
+  if [[ "$NEW_DISPLAY" == "crop16:10" ]]; then
+    local crop_val="$(compute_crop_16_10)"
+    [[ -n "$crop_val" ]] && SCRCPY_ARGS+=("--crop=${crop_val}")
+  elif [[ "$NEW_DISPLAY" != "off" ]]; then
+    SCRCPY_ARGS+=("--new-display=${NEW_DISPLAY}")
+  fi
   [[ "$AUTO_START_APP" == "1" ]] && SCRCPY_ARGS+=("--start-app=+com.droiddeck.launcher")
   SCRCPY_ARGS+=("--max-fps=${MAX_FPS}" "--video-bit-rate=${BIT_RATE}" "--video-codec=${VIDEO_CODEC}")
 }
@@ -302,7 +331,7 @@ main() {
     print_row 8  $cur "Макс. FPS             "$'\e[36m'"${MAX_FPS}"$'\e[0m'
     print_row 9  $cur "Битрейт видео         "$'\e[36m'"${BIT_RATE}"$'\e[0m'
     print_row 10 $cur "Видеокодек            "$'\e[36m'"${VIDEO_CODEC}"$'\e[0m'
-    print_row 11 $cur "Вирт. экран (16:10)   "$'\e[36m'"${NEW_DISPLAY}"$'\e[0m'
+    print_row 11 $cur "Режим экрана (16:10)  "$'\e[36m'"${NEW_DISPLAY}"$'\e[0m'
     print_row 12 $cur "Автостарт DroidDeck   $(flag_label $AUTO_START_APP)"
     print_row 13 $cur "Выбрать устройство ADB"
     print_row 14 $cur "Выход"
