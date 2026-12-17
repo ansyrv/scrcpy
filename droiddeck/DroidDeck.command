@@ -160,7 +160,7 @@ build_args() {
   [[ "$GAMEPAD_UHID" == "1" ]] && SCRCPY_ARGS+=("--gamepad=uhid")
   [[ "$KEYBOARD_UHID" == "1" ]] && SCRCPY_ARGS+=("--keyboard=uhid")
   [[ "$MOUSE_UHID" == "1" ]] && SCRCPY_ARGS+=("--mouse=uhid")
-  [[ "$TURN_SCREEN_OFF" == "1" && "$NEW_DISPLAY" == "off" ]] && SCRCPY_ARGS+=("--turn-screen-off")
+  [[ "$TURN_SCREEN_OFF" == "1" ]] && SCRCPY_ARGS+=("--turn-screen-off")
   [[ "$FULLSCREEN" == "1" ]] && SCRCPY_ARGS+=("--fullscreen")
   [[ "$STAY_AWAKE" == "1" ]] && SCRCPY_ARGS+=("--stay-awake")
   [[ "$AUDIO" == "0" ]] && SCRCPY_ARGS+=("--no-audio")
