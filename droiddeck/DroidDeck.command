@@ -93,7 +93,9 @@ cycle_bitrate() {
     8M) BIT_RATE="12M" ;;
     12M) BIT_RATE="16M" ;;
     16M) BIT_RATE="24M" ;;
-    24M) BIT_RATE="4M" ;;
+    24M) BIT_RATE="32M" ;;
+    32M) BIT_RATE="40M" ;;
+    40M) BIT_RATE="4M" ;;
     *) BIT_RATE="8M" ;;
   esac
 }
