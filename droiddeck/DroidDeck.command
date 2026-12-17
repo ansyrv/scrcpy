@@ -15,11 +15,13 @@ FULLSCREEN=1
 STAY_AWAKE=1
 AUDIO=1
 MAX_FPS="60"
-BIT_RATE="12M"
+BIT_RATE="32M"
 VIDEO_CODEC="h265"
 NEW_DISPLAY="crop16:10"
+AUTO_WQHD=1
 AUTO_START_APP=0
 TARGET_SERIAL=""
+SAVED_WM_SIZE=""
 
 load_config() {
   if [[ -f "$CONFIG_FILE" ]]; then
@@ -41,6 +43,7 @@ MAX_FPS="${MAX_FPS}"
 BIT_RATE="${BIT_RATE}"
 VIDEO_CODEC="${VIDEO_CODEC}"
 NEW_DISPLAY="${NEW_DISPLAY}"
+AUTO_WQHD=${AUTO_WQHD}
 AUTO_START_APP=${AUTO_START_APP}
 TARGET_SERIAL="${TARGET_SERIAL}"
 EOF
@@ -200,6 +203,35 @@ build_args() {
   SCRCPY_ARGS+=("--max-fps=${MAX_FPS}" "--video-bit-rate=${BIT_RATE}" "--video-codec=${VIDEO_CODEC}")
 }
 
+restore_wm_size() {
+  if [[ -n "$SAVED_WM_SIZE" && -n "$ADB" ]]; then
+    local -a adb_cmd=("$ADB")
+    [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+    "${adb_cmd[@]}" shell wm size "$SAVED_WM_SIZE" >/dev/null 2>&1 || true
+    SAVED_WM_SIZE=""
+  fi
+}
+
+enable_wqhd_if_needed() {
+  SAVED_WM_SIZE=""
+  [[ "$AUTO_WQHD" != "1" || -z "$ADB" ]] && return
+  local -a adb_cmd=("$ADB")
+  [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+  local wm_out
+  wm_out="$("${adb_cmd[@]}" shell wm size 2>/dev/null | tr -d '\r')"
+  local override_line
+  override_line="$(echo "$wm_out" | grep -i "Override size:" | tail -n1)"
+  if [[ -n "$override_line" ]]; then
+    local prev_size="${override_line##*: }"
+    if "${adb_cmd[@]}" shell wm size reset >/dev/null 2>&1; then
+      SAVED_WM_SIZE="$prev_size"
+      sleep 0.5
+    else
+      echo "Предупреждение: не удалось переключить WQHD+ через ADB (на Xiaomi включите «Отладка по USB (Настройки безопасности)»)."
+    fi
+  fi
+}
+
 launch_scrcpy() {
   save_config
   clear
@@ -218,12 +250,15 @@ launch_scrcpy() {
     return
   fi
 
+  enable_wqhd_if_needed
   build_args
   echo "Запуск: scrcpy ${SCRCPY_ARGS[*]}"
+  [[ -n "$SAVED_WM_SIZE" ]] && echo "Разрешение телефона: WQHD+ (при выходе вернётся ${SAVED_WM_SIZE})"
   echo "Для выхода из полного экрана: Cmd+F | Выход: закройте окно scrcpy."
   echo ""
   "$SCRCPY_BIN" "${SCRCPY_ARGS[@]}"
   local rc=$?
+  restore_wm_size
   if (( rc != 0 )); then
     echo ""
     echo "scrcpy завершился с кодом $rc."
@@ -288,9 +323,10 @@ activate_item() {
     9) cycle_bitrate ;;
     10) cycle_codec ;;
     11) cycle_display ;;
-    12) toggle_var AUTO_START_APP ;;
-    13) select_device ;;
-    14) save_config; exit 0 ;;
+    12) toggle_var AUTO_WQHD ;;
+    13) toggle_var AUTO_START_APP ;;
+    14) select_device ;;
+    15) save_config; exit 0 ;;
   esac
 }
 
@@ -298,11 +334,11 @@ main() {
   load_config
   find_bins
   local cur=0
-  local max_idx=14
+  local max_idx=15
 
   # Скрываем курсор на время меню и возвращаем при выходе
   tput civis 2>/dev/null || true
-  trap 'tput cnorm 2>/dev/null || true' EXIT INT TERM
+  trap 'restore_wm_size; tput cnorm 2>/dev/null || true' EXIT INT TERM
 
   while true; do
     build_args
@@ -334,9 +370,10 @@ main() {
     print_row 9  $cur "Битрейт видео         "$'\e[36m'"${BIT_RATE}"$'\e[0m'
     print_row 10 $cur "Видеокодек            "$'\e[36m'"${VIDEO_CODEC}"$'\e[0m'
     print_row 11 $cur "Режим экрана (16:10)  "$'\e[36m'"${NEW_DISPLAY}"$'\e[0m'
-    print_row 12 $cur "Автостарт DroidDeck   $(flag_label $AUTO_START_APP)"
-    print_row 13 $cur "Выбрать устройство ADB"
-    print_row 14 $cur "Выход"
+    print_row 12 $cur "Авто WQHD+ на игру    $(flag_label $AUTO_WQHD)"
+    print_row 13 $cur "Автостарт DroidDeck   $(flag_label $AUTO_START_APP)"
+    print_row 14 $cur "Выбрать устройство ADB"
+    print_row 15 $cur "Выход"
 
     echo "------------------------------------------"
     echo "↑/↓ — выбор | Enter/Space — перекл./запуск | r — старт | q — выход"
@@ -354,7 +391,7 @@ main() {
         activate_item "$cur"
         ;;
       LEFT|RIGHT)
-        if (( cur >= 1 && cur <= 12 )); then
+        if (( cur >= 1 && cur <= 13 )); then
           activate_item "$cur"
         fi
         ;;
