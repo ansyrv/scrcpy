@@ -295,10 +295,10 @@ main() {
     print_row 5  $cur "Полный экран          $(flag_label $FULLSCREEN)"
     print_row 6  $cur "Не усыплять телефон   $(flag_label $STAY_AWAKE)"
     print_row 7  $cur "Звук                  $(flag_label $AUDIO)"
-    print_row 8  $cur "Макс. FPS             \e[36m${MAX_FPS}\e[0m"
-    print_row 9  $cur "Битрейт видео         \e[36m${BIT_RATE}\e[0m"
-    print_row 10 $cur "Видеокодек            \e[36m${VIDEO_CODEC}\e[0m"
-    print_row 11 $cur "Вирт. экран (16:10)   \e[36m${NEW_DISPLAY}\e[0m"
+    print_row 8  $cur "Макс. FPS             "$'\e[36m'"${MAX_FPS}"$'\e[0m'
+    print_row 9  $cur "Битрейт видео         "$'\e[36m'"${BIT_RATE}"$'\e[0m'
+    print_row 10 $cur "Видеокодек            "$'\e[36m'"${VIDEO_CODEC}"$'\e[0m'
+    print_row 11 $cur "Вирт. экран (16:10)   "$'\e[36m'"${NEW_DISPLAY}"$'\e[0m'
     print_row 12 $cur "Выбрать устройство ADB"
     print_row 13 $cur "Выход"
 
