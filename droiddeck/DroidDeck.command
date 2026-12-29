@@ -17,11 +17,13 @@ AUDIO=1
 MAX_FPS="60"
 BIT_RATE="32M"
 VIDEO_CODEC="h265"
-NEW_DISPLAY="crop16:10"
+NEW_DISPLAY="wm16:10"
 AUTO_WQHD=1
 AUTO_START_APP=0
 TARGET_SERIAL=""
 SAVED_WM_SIZE=""
+SAVED_FSG=""
+SAVED_HIDE_GESTURE=""
 
 load_config() {
   if [[ -f "$CONFIG_FILE" ]]; then
@@ -113,11 +115,12 @@ cycle_codec() {
 
 cycle_display() {
   case "$NEW_DISPLAY" in
-    crop16:10) NEW_DISPLAY="off" ;;
-    off) NEW_DISPLAY="1920x1200" ;;
+    wm16:10) NEW_DISPLAY="off" ;;
+    off) NEW_DISPLAY="crop16:10" ;;
+    crop16:10) NEW_DISPLAY="1920x1200" ;;
     1920x1200) NEW_DISPLAY="2560x1600" ;;
     2560x1600) NEW_DISPLAY="1920x1080" ;;
-    *) NEW_DISPLAY="crop16:10" ;;
+    *) NEW_DISPLAY="wm16:10" ;;
   esac
 }
 
@@ -188,41 +191,228 @@ build_args() {
   [[ -n "$TARGET_SERIAL" ]] && SCRCPY_ARGS+=("-s" "$TARGET_SERIAL")
   [[ "$GAMEPAD_UHID" == "1" ]] && SCRCPY_ARGS+=("--gamepad=uhid")
   [[ "$KEYBOARD_UHID" == "1" ]] && SCRCPY_ARGS+=("--keyboard=uhid")
-  [[ "$MOUSE_UHID" == "1" ]] && SCRCPY_ARGS+=("--mouse=uhid")
+  if [[ "$MOUSE_UHID" == "1" ]]; then
+    SCRCPY_ARGS+=("--mouse=uhid")
+  else
+    SCRCPY_ARGS+=("--mouse=sdk" "--mouse-bind=++++:bhsn")
+  fi
   [[ "$TURN_SCREEN_OFF" == "1" ]] && SCRCPY_ARGS+=("--turn-screen-off")
   [[ "$FULLSCREEN" == "1" ]] && SCRCPY_ARGS+=("--fullscreen")
   [[ "$STAY_AWAKE" == "1" ]] && SCRCPY_ARGS+=("--stay-awake")
   [[ "$AUDIO" == "0" ]] && SCRCPY_ARGS+=("--no-audio")
-  if [[ "$NEW_DISPLAY" == "crop16:10" ]]; then
+  if [[ "$NEW_DISPLAY" == "wm16:10" ]]; then
+    # Основной экран displayId=0 уже переводится в 16:10 через wm size — без --crop и --new-display
+    :
+  elif [[ "$NEW_DISPLAY" == "crop16:10" ]]; then
     local crop_val="$(compute_crop_16_10)"
     [[ -n "$crop_val" ]] && SCRCPY_ARGS+=("--crop=${crop_val}")
   elif [[ "$NEW_DISPLAY" != "off" ]]; then
-    SCRCPY_ARGS+=("--new-display=${NEW_DISPLAY}")
+    SCRCPY_ARGS+=("--new-display=${NEW_DISPLAY}" "--no-vd-system-decorations")
   fi
   [[ "$AUTO_START_APP" == "1" ]] && SCRCPY_ARGS+=("--start-app=+com.droiddeck.launcher")
   SCRCPY_ARGS+=("--max-fps=${MAX_FPS}" "--video-bit-rate=${BIT_RATE}" "--video-codec=${VIDEO_CODEC}")
+}
+
+RESTORING=0
+
+stop_stray_server() {
+  local -a adb_cmd=("$@")
+  "${adb_cmd[@]}" shell 'for p in $(ps -A -o PID,ARGS 2>/dev/null | grep "[c]om\.genymobile\.scrcpy\.Server" | while read pid rest; do echo "$pid"; done); do kill "$p" 2>/dev/null || true; done' >/dev/null 2>&1 || true
+}
+
+stop_watchdog() {
+  local -a adb_cmd=("$@")
+  "${adb_cmd[@]}" shell 'if [ -f /data/local/tmp/droiddeck_watchdog.pid ]; then wp=$(cat /data/local/tmp/droiddeck_watchdog.pid 2>/dev/null); [ -n "$wp" ] && kill "$wp" 2>/dev/null || true; rm -f /data/local/tmp/droiddeck_watchdog.pid; fi' >/dev/null 2>&1 || true
+}
+
+start_phone_watchdog() {
+  [[ -z "$ADB" ]] && return
+  local -a adb_cmd=("$ADB")
+  [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+
+  # Если ни одна настройка не менялась — watchdog не нужен
+  if [[ -z "$SAVED_WM_SIZE" && -z "$SAVED_FSG" && -z "$SAVED_HIDE_GESTURE" && "$STAY_AWAKE" != "1" ]]; then
+    return
+  fi
+
+  local stay_flag="0"
+  [[ "$STAY_AWAKE" == "1" ]] && stay_flag="1"
+
+  # Записываем исходное состояние и watchdog прямо на телефон:
+  # даже если Mac уснёт, закроют Terminal (SIGHUP) или оборвётся Wi-Fi — телефон сам всё вернёт
+  "${adb_cmd[@]}" shell "cat > /data/local/tmp/droiddeck_state <<'EOF'
+ORIG_WM=${SAVED_WM_SIZE}
+ORIG_FSG=${SAVED_FSG}
+ORIG_HIDE=${SAVED_HIDE_GESTURE}
+STAY_ON=${stay_flag}
+EOF
+cat > /data/local/tmp/droiddeck_watchdog.sh <<'EOF'
+#!/system/bin/sh
+STATE=/data/local/tmp/droiddeck_state
+PIDFILE=/data/local/tmp/droiddeck_watchdog.pid
+echo \$\$ > \"\$PIDFILE\"
+is_scrcpy_up() {
+  ps -A -o PID,ARGS 2>/dev/null | grep -q '[c]om\.genymobile\.scrcpy\.Server'
+}
+restore_now() {
+  [ -f \"\$STATE\" ] || return 0
+  . \"\$STATE\"
+  if [ -n \"\$ORIG_FSG\" ]; then settings put global force_fsg_nav_bar \"\$ORIG_FSG\" >/dev/null 2>&1; fi
+  if [ -n \"\$ORIG_HIDE\" ]; then settings put global hide_gesture_line \"\$ORIG_HIDE\" >/dev/null 2>&1; fi
+  if [ \"\$ORIG_WM\" = \"reset\" ]; then
+    wm size reset >/dev/null 2>&1
+  elif [ -n \"\$ORIG_WM\" ]; then
+    wm size \"\$ORIG_WM\" >/dev/null 2>&1
+  fi
+  if [ \"\$STAY_ON\" = \"1\" ]; then svc power stayon false >/dev/null 2>&1; fi
+  rm -f \"\$STATE\"
+}
+# Ждём старта scrcpy-server до 20 секунд
+seen=0
+i=0
+while [ \$i -lt 20 ]; do
+  if is_scrcpy_up; then
+    seen=1
+    break
+  fi
+  sleep 1
+  i=\$((i + 1))
+done
+if [ \$seen -eq 1 ]; then
+  while is_scrcpy_up; do
+    sleep 1
+  done
+fi
+restore_now
+if [ \"\$(cat \"\$PIDFILE\" 2>/dev/null)\" = \"\$\$\" ]; then
+  rm -f \"\$PIDFILE\"
+fi
+EOF
+chmod 755 /data/local/tmp/droiddeck_watchdog.sh
+if [ -f /data/local/tmp/droiddeck_watchdog.pid ]; then
+  wp=\$(cat /data/local/tmp/droiddeck_watchdog.pid 2>/dev/null)
+  [ -n \"\$wp\" ] && kill \"\$wp\" 2>/dev/null || true
+fi
+setsid /system/bin/sh /data/local/tmp/droiddeck_watchdog.sh </dev/null >/dev/null 2>&1 &" >/dev/null 2>&1 || true
+}
+
+restore_from_device_state() {
+  [[ -z "$ADB" ]] && return
+  local -a adb_cmd=("$ADB")
+  [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+  stop_stray_server "${adb_cmd[@]}"
+  stop_watchdog "${adb_cmd[@]}"
+  "${adb_cmd[@]}" shell '
+    if [ -f /data/local/tmp/droiddeck_state ]; then
+      . /data/local/tmp/droiddeck_state
+      [ -n "$ORIG_FSG" ] && settings put global force_fsg_nav_bar "$ORIG_FSG" >/dev/null 2>&1 || settings put global force_fsg_nav_bar 0 >/dev/null 2>&1
+      [ -n "$ORIG_HIDE" ] && settings put global hide_gesture_line "$ORIG_HIDE" >/dev/null 2>&1 || settings put global hide_gesture_line 0 >/dev/null 2>&1
+      if [ "$ORIG_WM" = "reset" ]; then
+        wm size reset >/dev/null 2>&1
+      elif [ -n "$ORIG_WM" ]; then
+        wm size "$ORIG_WM" >/dev/null 2>&1
+      fi
+      rm -f /data/local/tmp/droiddeck_state
+    else
+      settings put global force_fsg_nav_bar 0 >/dev/null 2>&1
+      settings put global hide_gesture_line 0 >/dev/null 2>&1
+    fi
+    svc power stayon false >/dev/null 2>&1
+  ' >/dev/null 2>&1 || true
+}
+
+restore_all() {
+  (( RESTORING == 1 )) && return
+  RESTORING=1
+  if [[ -n "$ADB" && ( -n "$SAVED_WM_SIZE" || -n "$SAVED_FSG" || -n "$SAVED_HIDE_GESTURE" ) ]]; then
+    local -a adb_cmd=("$ADB")
+    [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+    stop_stray_server "${adb_cmd[@]}"
+    stop_watchdog "${adb_cmd[@]}"
+    restore_navbar
+    restore_wm_size
+    "${adb_cmd[@]}" shell 'svc power stayon false; rm -f /data/local/tmp/droiddeck_state' >/dev/null 2>&1 || true
+  fi
+  RESTORING=0
+}
+
+restore_navbar() {
+  if [[ -n "$ADB" && ( -n "$SAVED_FSG" || -n "$SAVED_HIDE_GESTURE" ) ]]; then
+    local -a adb_cmd=("$ADB")
+    [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+    [[ -n "$SAVED_FSG" ]] && "${adb_cmd[@]}" shell settings put global force_fsg_nav_bar "$SAVED_FSG" >/dev/null 2>&1 || true
+    [[ -n "$SAVED_HIDE_GESTURE" ]] && "${adb_cmd[@]}" shell settings put global hide_gesture_line "$SAVED_HIDE_GESTURE" >/dev/null 2>&1 || true
+    SAVED_FSG=""
+    SAVED_HIDE_GESTURE=""
+  fi
+}
+
+hide_navbar_if_needed() {
+  SAVED_FSG=""
+  SAVED_HIDE_GESTURE=""
+  [[ -z "$ADB" ]] && return
+  local -a adb_cmd=("$ADB")
+  [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
+  local cur_fsg cur_hide
+  cur_fsg="$("${adb_cmd[@]}" shell settings get global force_fsg_nav_bar 2>/dev/null | tr -d '\r')"
+  cur_hide="$("${adb_cmd[@]}" shell settings get global hide_gesture_line 2>/dev/null | tr -d '\r')"
+  if [[ "$cur_fsg" != "1" || "$cur_hide" != "1" ]]; then
+    [[ "$cur_fsg" == "null" || -z "$cur_fsg" ]] && cur_fsg="0"
+    [[ "$cur_hide" == "null" || -z "$cur_hide" ]] && cur_hide="0"
+    if "${adb_cmd[@]}" shell "settings put global force_fsg_nav_bar 1; settings put global hide_gesture_line 1" >/dev/null 2>&1; then
+      SAVED_FSG="$cur_fsg"
+      SAVED_HIDE_GESTURE="$cur_hide"
+    fi
+  fi
 }
 
 restore_wm_size() {
   if [[ -n "$SAVED_WM_SIZE" && -n "$ADB" ]]; then
     local -a adb_cmd=("$ADB")
     [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
-    "${adb_cmd[@]}" shell wm size "$SAVED_WM_SIZE" >/dev/null 2>&1 || true
+    if [[ "$SAVED_WM_SIZE" == "reset" ]]; then
+      "${adb_cmd[@]}" shell wm size reset >/dev/null 2>&1 || true
+    else
+      "${adb_cmd[@]}" shell wm size "$SAVED_WM_SIZE" >/dev/null 2>&1 || true
+    fi
     SAVED_WM_SIZE=""
   fi
 }
 
 enable_wqhd_if_needed() {
   SAVED_WM_SIZE=""
-  [[ "$AUTO_WQHD" != "1" || -z "$ADB" ]] && return
+  [[ -z "$ADB" ]] && return
   local -a adb_cmd=("$ADB")
   [[ -n "$TARGET_SERIAL" ]] && adb_cmd+=("-s" "$TARGET_SERIAL")
   local wm_out
   wm_out="$("${adb_cmd[@]}" shell wm size 2>/dev/null | tr -d '\r')"
-  local override_line
+  local override_line phys_line prev_size="" phys_dims="" cur_dims=""
   override_line="$(echo "$wm_out" | grep -i "Override size:" | tail -n1)"
+  phys_line="$(echo "$wm_out" | grep -i "Physical size:" | tail -n1)"
+  [[ -n "$override_line" ]] && prev_size="${override_line##*: }"
+  [[ -n "$phys_line" ]] && phys_dims="${phys_line##*: }"
+  cur_dims="${prev_size:-$phys_dims}"
+
+  if [[ "$NEW_DISPLAY" == "wm16:10" ]]; then
+    local phys_w="${phys_dims%x*}"
+    local phys_h="${phys_dims#*x}"
+    if [[ "$phys_w" =~ ^[0-9]+$ && "$phys_h" =~ ^[0-9]+$ ]] && (( phys_h > phys_w )); then
+      local target_h=$(( phys_w * 16 / 10 ))
+      local target_dims="${phys_w}x${target_h}"
+      if [[ "$cur_dims" != "$target_dims" ]]; then
+        if "${adb_cmd[@]}" shell wm size "$target_dims" >/dev/null 2>&1; then
+          SAVED_WM_SIZE="${prev_size:-reset}"
+          sleep 0.5
+        else
+          echo "Предупреждение: не удалось переключить экран в 16:10 (${target_dims}) через ADB."
+        fi
+      fi
+    fi
+    return
+  fi
+
+  [[ "$AUTO_WQHD" != "1" ]] && return
   if [[ -n "$override_line" ]]; then
-    local prev_size="${override_line##*: }"
     if "${adb_cmd[@]}" shell wm size reset >/dev/null 2>&1; then
       SAVED_WM_SIZE="$prev_size"
       sleep 0.5
@@ -250,15 +440,37 @@ launch_scrcpy() {
     return
   fi
 
+  # Если осталась незакрытая прошлая сессия без сервера — сначала вернём исходное состояние телефона
+  if [[ -n "$ADB" ]]; then
+    local -a pre_cmd=("$ADB")
+    [[ -n "$TARGET_SERIAL" ]] && pre_cmd+=("-s" "$TARGET_SERIAL")
+    local has_state
+    has_state="$("${pre_cmd[@]}" shell '[ -f /data/local/tmp/droiddeck_state ] && ! (ps -A -o PID,ARGS 2>/dev/null | grep -q "[c]om\.genymobile\.scrcpy\.Server") && echo STALE || echo OK' 2>/dev/null | tr -d '\r')"
+    if [[ "$has_state" == "STALE" ]]; then
+      restore_from_device_state
+      sleep 0.4
+    fi
+  fi
+
   enable_wqhd_if_needed
+  hide_navbar_if_needed
+  start_phone_watchdog
   build_args
   echo "Запуск: scrcpy ${SCRCPY_ARGS[*]}"
-  [[ -n "$SAVED_WM_SIZE" ]] && echo "Разрешение телефона: WQHD+ (при выходе вернётся ${SAVED_WM_SIZE})"
+  if [[ -n "$SAVED_WM_SIZE" ]]; then
+    if [[ "$NEW_DISPLAY" == "wm16:10" ]]; then
+      echo "Разрешение телефона: 16:10 (при выходе вернётся ${SAVED_WM_SIZE})"
+    else
+      echo "Разрешение телефона изменено (при выходе вернётся ${SAVED_WM_SIZE})"
+    fi
+  fi
+  [[ -n "$SAVED_FSG" || -n "$SAVED_HIDE_GESTURE" ]] && echo "Кнопки навигации справа скрыты (при выходе вернутся)"
+  echo "Автосброс экрана/кнопок на телефоне активен (watchdog)."
   echo "Для выхода из полного экрана: Cmd+F | Выход: закройте окно scrcpy."
   echo ""
   "$SCRCPY_BIN" "${SCRCPY_ARGS[@]}"
   local rc=$?
-  restore_wm_size
+  restore_all
   if (( rc != 0 )); then
     echo ""
     echo "scrcpy завершился с кодом $rc."
@@ -326,19 +538,40 @@ activate_item() {
     12) toggle_var AUTO_WQHD ;;
     13) toggle_var AUTO_START_APP ;;
     14) select_device ;;
-    15) save_config; exit 0 ;;
+    15)
+      restore_from_device_state
+      echo "Экран, кнопки навигации и scrcpy-server сброшены."
+      sleep 1
+      ;;
+    16) save_config; exit 0 ;;
   esac
 }
 
 main() {
+  if [[ "${1:-}" == "--restore" ]]; then
+    load_config
+    find_bins
+    restore_from_device_state
+    echo "Экран, кнопки навигации и scrcpy-server сброшены."
+    exit 0
+  fi
+
+  if [[ "${1:-}" == "--run" ]]; then
+    load_config
+    find_bins
+    trap 'restore_all' EXIT INT TERM HUP QUIT
+    launch_scrcpy
+    exit $?
+  fi
+
   load_config
   find_bins
   local cur=0
-  local max_idx=15
+  local max_idx=16
 
   # Скрываем курсор на время меню и возвращаем при выходе
   tput civis 2>/dev/null || true
-  trap 'restore_wm_size; tput cnorm 2>/dev/null || true' EXIT INT TERM
+  trap 'restore_all; tput cnorm 2>/dev/null || true' EXIT INT TERM HUP QUIT
 
   while true; do
     build_args
@@ -347,7 +580,7 @@ main() {
 
     clear
     echo "=========================================="
-    echo "       DroidDeck scrcpy Launcher"
+    echo "       DroidDeck Scrcpy Launcher"
     echo "=========================================="
     if (( ${#devs[@]} == 0 )); then
       echo "ADB-устройство: \e[31mне найдено\e[0m"
@@ -361,7 +594,7 @@ main() {
     print_row 0  $cur $'\e[1;32m▶ ЗАПУСТИТЬ scrcpy\e[0m'
     print_row 1  $cur "Геймпад UHID          $(flag_label $GAMEPAD_UHID)"
     print_row 2  $cur "Клавиатура UHID       $(flag_label $KEYBOARD_UHID)"
-    print_row 3  $cur "Мышь UHID             $(flag_label $MOUSE_UHID)"
+    print_row 3  $cur "Мышь UHID (выкл=Mac)  $(flag_label $MOUSE_UHID)"
     print_row 4  $cur "Выкл. экран телефона  $(flag_label $TURN_SCREEN_OFF)"
     print_row 5  $cur "Полный экран          $(flag_label $FULLSCREEN)"
     print_row 6  $cur "Не усыплять телефон   $(flag_label $STAY_AWAKE)"
@@ -373,7 +606,8 @@ main() {
     print_row 12 $cur "Авто WQHD+ на игру    $(flag_label $AUTO_WQHD)"
     print_row 13 $cur "Автостарт DroidDeck   $(flag_label $AUTO_START_APP)"
     print_row 14 $cur "Выбрать устройство ADB"
-    print_row 15 $cur "Выход"
+    print_row 15 $cur "Сбросить экран и кнопки"
+    print_row 16 $cur "Выход"
 
     echo "------------------------------------------"
     echo "↑/↓ — выбор | Enter/Space — перекл./запуск | r — старт | q — выход"
@@ -406,4 +640,4 @@ main() {
   done
 }
 
-main
+main "$@"
